@@ -49,6 +49,8 @@ pub struct Bindings {
     pub stars: Vec<String>,
     /// Some names come in that cannot be told from the source.
     pub unknown: bool,
+    /// Loaders under another name: the name, and the loader it is.
+    pub loaders: HashMap<String, String>,
 }
 
 struct Walk<'a> {
@@ -75,7 +77,7 @@ struct Walk<'a> {
 impl<'a> Walk<'a> {
     fn new(options: &'a Options) -> Self {
         let bound = options.bound.iter().cloned().collect();
-        Walk { options, scopes: vec![bound], edits: Vec::new(), links: Vec::new(), stars: Vec::new(), unknown: false, aliased: false, modules: HashMap::new(), loaders: HashMap::new(), deferred: 0, code: 0 }
+        Walk { options, scopes: vec![bound], edits: Vec::new(), links: Vec::new(), stars: Vec::new(), unknown: false, aliased: false, modules: HashMap::new(), loaders: options.loaders.clone(), deferred: 0, code: 0 }
     }
 
     fn own(&self, name: &str) -> bool {
@@ -503,7 +505,7 @@ pub fn bindings(source: &str) -> Bindings {
     let walk = walked(source, &options);
     let mut names: Vec<String> = walk.scopes[0].iter().filter(|n| *n != "_").cloned().collect();
     names.sort();
-    Bindings { names, stars: walk.stars, unknown: walk.unknown }
+    Bindings { names, stars: walk.stars, unknown: walk.unknown, loaders: walk.loaders }
 }
 
 /// The source with its paths, links and aliases changed.

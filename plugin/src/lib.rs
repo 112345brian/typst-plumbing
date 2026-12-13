@@ -54,6 +54,8 @@ pub struct Options {
     pub aliases: bool,
     /// Keep each top-level statement on its line.
     pub keep_lines: bool,
+    /// Loaders that come in from other files under another name.
+    pub loaders: std::collections::HashMap<String, String>,
     /// Names handed to the file from outside.
     pub bound: Vec<String>,
     /// What to put in place of each `include` or `import`, by its index in `scan`.

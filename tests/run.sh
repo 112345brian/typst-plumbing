@@ -550,6 +550,26 @@ works 're-exporting a renamed module' <<'DOC'
 #import "reexport.typ": *
 #assert.eq((a, pow(2, 2)), ("A", 4))
 DOC
+printf '#let img = image.with(width: 2pt)\n' > "$follow/sub/style.typ"
+printf '#import "style.typ": *\n' > "$follow/sub/styles.typ"
+works 'a loader renamed in another file' <<'DOC'
+`p` |> #upper[]
+#import "sub/style.typ": img
+#import "sub/style.typ": img as picture
+#img("sub/s.svg") #picture("sub/s.svg")
+DOC
+works 'a loader renamed in a file it re-exports' <<'DOC'
+`p` |> #upper[]
+#import "sub/styles.typ": *
+#img("sub/s.svg")
+DOC
+
+# An excluded file's `|>` stays writing, however its names are looked up.
+printf '#let kept = 1\n#let note() = [a |> #b]\n' > "$follow/sub/asis.typ"
+printf '#import "lib.typ": pipeset\n#pipeset("doc.typ", exclude: "sub/asis.typ")\n' > "$follow/excl-star.typ"
+printf '`p` |> #upper[]\n#import "sub/asis.typ": *\n#assert.eq(kept, 1)\n' > "$follow/doc.typ"
+typst compile "$follow/excl-star.typ" "$out/error.pdf" || { echo "an excluded file was rewritten"; fail=1; }
+
 # Messages: <name> <document> <what it must say>
 says() {
   printf '%b\n' "$2" > "$follow/doc.typ"
@@ -563,6 +583,11 @@ says 'importing a name that is not there' '`p` |> #upper[]\n#import "later.typ":
 printf '#import "lib.typ": pipeset\n#pipeset("doc.typ", exclude: "typo.typ")\n' > "$follow/excl.typ"
 printf 'x\n' > "$follow/doc.typ"
 typst compile "$follow/excl.typ" "$out/error.pdf" 2>/dev/null && { echo "a mistyped exclude is accepted"; fail=1; }
+
+# `debug` says what `scope:` would have defined.
+printf '`a` |> #upper[]\n#title\n' > "$follow/doc.typ"
+printf '#import "lib.typ": pipeset\n#pipeset("doc.typ", debug: true, scope: (title: 1))\n' > "$follow/debug.typ"
+typst compile "$follow/debug.typ" "$out/debug.pdf" && { ! command -v pdftotext >/dev/null || pdftotext "$out/debug.pdf" - | grep -q 'Defined by scope: title'; } || { echo "debug does not name the scope"; fail=1; }
 
 # expect_error "<document>" "<part of the message>"
 expect_error() {
