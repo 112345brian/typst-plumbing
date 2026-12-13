@@ -1,0 +1,26 @@
+# Rebuilds the plugin from plugin/ and fails if it differs from the committed
+# src/plumbing.wasm, so the published binary can be trusted to be that source.
+name: plugin matches source
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  rebuild:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install the pinned Rust
+        run: |
+          version=$(cat plugin/rust-version)
+          rustup toolchain install "$version" --profile minimal --target wasm32-unknown-unknown
+          rustup default "$version"
+      - name: Rebuild
+        run: |
+          shasum -a 256 src/plumbing.wasm
+          sh plugin/build.sh
+          shasum -a 256 src/plumbing.wasm
+      - name: Compare with what is committed
+        run: git diff --exit-code --stat -- src

@@ -1,9 +1,20 @@
 #!/bin/sh
 # Builds src/plumbing.wasm from this folder. Needs Rust and, once:
 #   rustup target add wasm32-unknown-unknown
+# With the Rust version in `rust-version`, the result is the same byte for byte,
+# which .github/workflows/plugin.yml checks.
 set -e
 cd "$(dirname "$0")"
-cargo build --release --locked --target wasm32-unknown-unknown
+pinned=$(cat rust-version)
+found=$(rustc --version | awk '{print $2}')
+[ "$found" = "$pinned" ] || echo "note: Rust $found, not $pinned: the plugin will differ from the published one" >&2
+
+# No folder of the machine that builds it may end up in the binary.
+commit=$(rustc -vV | sed -n 's/^commit-hash: //p')
+RUSTFLAGS="--remap-path-prefix=$(rustc --print sysroot)/lib/rustlib/src/rust=/rustc/$commit \
+--remap-path-prefix=${CARGO_HOME:-$HOME/.cargo}=/cargo \
+--remap-path-prefix=$(pwd)=/plugin" \
+  cargo build --release --locked --target wasm32-unknown-unknown
 cp target/wasm32-unknown-unknown/release/plumbing.wasm ../src/plumbing.wasm
 
 # One `eval` call on each line: an error in a piece of a document is reported
