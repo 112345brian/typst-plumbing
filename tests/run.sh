@@ -507,6 +507,63 @@ python3 -I -c 'print("`a` |> #upper[]\n\n#let v = " + " + ".join(["1"] * 3000))'
 msg=$(typst compile "$follow/main.typ" "$out/error.pdf" 2>&1)
 case $msg in *"doc.typ, line 3: this expression is too long"*) ;; *) echo "no error for a very long expression"; echo "$msg" | head -3; fail=1 ;; esac
 
+# The rarer problems from the stress reports.
+works 'the placeholder inside an expression' <<'DOC'
+#let f(..x) = x.pos()
+#assert.eq(`ab` |> f(.len()), (2,))
+#assert.eq(3 |> f(. + 1, . * 2), (4, 6))
+#assert.eq(1 + 2 |> f(10 * .), (30,))
+#assert.eq(false |> f(not .), (true,))
+#assert.eq((1, 2) |> f(.at(0), ..(.)), (1, 1, 2))
+DOC
+works 'steps that start a line' <<'DOC'
+#let y = `x`
+  |> upper()
+  |> str.rev()
+#assert.eq(y, "X")
+#let z = `q`
+|> str.len()
+#assert.eq(z, 1)
+DOC
+mkdir -p "$follow/sub"
+printf '<svg xmlns="http://www.w3.org/2000/svg" width="4" height="4"/>\n' > "$follow/sub/s.svg"
+printf '#let pic(logo: "s.svg") = image(logo)\n#let img = image.with(width: 2pt)\n#let both() = { img("s.svg"); pic() }\n`a` |> #upper[]\n#both()\n#let n = "s.svg"\n#image(n)\n' > "$follow/sub/paths.typ"
+works 'paths in variables, defaults and renamed loaders' <<'DOC'
+`p` |> #upper[]
+#include "sub/paths.typ"
+DOC
+printf '#let v = `v` |> upper()\n' > "$follow/later.typ"
+works 'an include that never runs' <<'DOC'
+`p` |> #upper[]
+#let appendix() = include "not-written-yet.typ"
+#if false { include "nope.typ" }
+#let used() = include "later.typ"
+#used()
+DOC
+printf '#import "@preview/nothing-such:0.0.1"\n' > /dev/null
+printf '#import calc as maths\n#import maths: *\n#let a = `a` |> upper()\n' > "$follow/reexport.typ"
+works 're-exporting a renamed module' <<'DOC'
+#import calc as m
+`p` |> #upper[]
+#import m: *
+#assert.eq(pow(2, 3), 8)
+#import "reexport.typ": *
+#assert.eq((a, pow(2, 2)), ("A", 4))
+DOC
+# Messages: <name> <document> <what it must say>
+says() {
+  printf '%b\n' "$2" > "$follow/doc.typ"
+  msg=$(typst compile "$follow/main.typ" "$out/error.pdf" 2>&1) && { echo "no error: $1"; fail=1; return; }
+  case $msg in *"$3"*) ;; *) echo "wrong message: $1"; echo "$msg" | head -12; fail=1 ;; esac
+}
+says 'a step without # in a text chain' '#context text.size |> repr() |> #upper[]' 'every step in text needs a `#`'
+printf '`b` |> #upper[]\n\n#uper[x]\n' > "$follow/wrong.typ"
+says 'the file of an error' '#include "wrong.typ"' 'while calling `in-wrong-typ`'
+says 'importing a name that is not there' '`p` |> #upper[]\n#import "later.typ": nope' 'later.typ has no `nope`'
+printf '#import "lib.typ": pipeset\n#pipeset("doc.typ", exclude: "typo.typ")\n' > "$follow/excl.typ"
+printf 'x\n' > "$follow/doc.typ"
+typst compile "$follow/excl.typ" "$out/error.pdf" 2>/dev/null && { echo "a mistyped exclude is accepted"; fail=1; }
+
 # expect_error "<document>" "<part of the message>"
 expect_error() {
   printf '#import "/lib.typ": rewrite\n#eval(rewrite("%s"), mode: "markup")\n' "$1" > tests/.error.typ

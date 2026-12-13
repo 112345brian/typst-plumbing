@@ -20,6 +20,8 @@ struct Shadow {
     text: Vec<u8>,
     /// For each byte of `text`, and its end, the offset in the source.
     map: Vec<usize>,
+    /// A `z` put before the `.` of `.len()`, which leaves the placeholder out.
+    implied: HashSet<usize>,
 }
 
 impl Shadow {
@@ -29,6 +31,7 @@ impl Shadow {
         let mut text = Vec::with_capacity(bytes.len() + 64);
         let mut map = Vec::with_capacity(bytes.len() + 64);
         let mut pipes = Vec::new();
+        let mut implied = HashSet::new();
         let mut i = 0;
         while i < bytes.len() {
             let escaped = bytes[..i].iter().rev().take_while(|b| **b == b'\\').count() % 2 == 1;
@@ -40,13 +43,18 @@ impl Shadow {
                 map.extend_from_slice(&[i, i + 1, i + 2]);
                 i += 2;
             } else {
+                if bytes[i] == b'.' && bytes.get(i + 1).is_some_and(|c| c.is_ascii_alphabetic()) && expects_value(&text) {
+                    implied.insert(text.len());
+                    text.push(b'z');
+                    map.push(i);
+                }
                 text.push(bytes[i]);
                 map.push(i);
                 i += 1;
             }
         }
         map.push(bytes.len());
-        (Shadow { text, map }, pipes)
+        (Shadow { text, map, implied }, pipes)
     }
 
     fn str(&self) -> &str {
@@ -57,6 +65,29 @@ impl Shadow {
 
     fn blank(&mut self, from: usize, to: usize) {
         self.text[from..to].fill(b' ');
+    }
+}
+
+/// Whether what comes after `before` has to be a value: after `(`, a comma,
+/// an operator, and the like.
+fn expects_value(before: &[u8]) -> bool {
+    let end = before.iter().rposition(|c| !c.is_ascii_whitespace()).map_or(0, |k| k + 1);
+    let before = &before[..end];
+    if before.last().is_some_and(|c| b"([,:+-*/=<>!#".contains(c)) {
+        return true;
+    }
+    let from = before.iter().rposition(|c| !c.is_ascii_alphanumeric() && *c != b'-' && *c != b'_').map_or(0, |k| k + 1);
+    matches!(&before[from..], b"not" | b"and" | b"or" | b"in" | b"if" | b"return")
+}
+
+/// Whether `text` starts with a call, as in `upper()` or `str.rev()`.
+fn calls(text: &[u8]) -> bool {
+    let name = text.iter().take_while(|c| c.is_ascii_alphanumeric() || b"-_".contains(c) || !c.is_ascii()).count();
+    match text.get(name) {
+        Some(b'(') => true,
+        Some(b'[') => name > 0,
+        Some(b'.') => name > 0 && text.get(name + 1).is_some_and(|c| c.is_ascii_alphabetic()),
+        _ => false,
     }
 }
 
@@ -152,6 +183,8 @@ struct Doc<'a> {
     brackets: BTreeMap<usize, u8>,
     used: std::cell::RefCell<HashSet<usize>>,
     keep_lines: bool,
+    /// Every `|>`, whether or not it is one.
+    pipes: Vec<usize>,
 }
 
 /// What an argument list is being rewritten for: the value for its `.`.
@@ -206,6 +239,13 @@ fn join(shadow: &mut Shadow, tree: &SyntaxNode, pipes: &[usize], now: &[Place], 
             broken.insert(p);
             continue;
         }
+        // In text, a line that starts with `|>` carries a chain on only if a
+        // `#` or a call follows. Otherwise it is writing.
+        let step = after_spaces(&shadow.text, p + 2);
+        let starts_line = back.iter().any(|&(a, b, _)| shadow.text[a..b].contains(&b'\n'));
+        if place == Place::Text && starts_line && shadow.text.get(step) != Some(&b'#') && !calls(&shadow.text[step..]) {
+            continue;
+        }
         joins.append(&mut back);
         joins.append(&mut forward);
     }
@@ -221,7 +261,7 @@ fn join(shadow: &mut Shadow, tree: &SyntaxNode, pipes: &[usize], now: &[Place], 
 
 /// A step's `name[..]` holds arguments, written as code: turn its brackets into
 /// parentheses, and its `.` into a name. `p` is the step's pipe.
-fn step_brackets(doc: &mut Doc, p: usize, pipes: &[usize]) -> Result<(), String> {
+fn step_brackets(doc: &mut Doc, p: usize) -> Result<(), String> {
     let (source, file) = (doc.source, doc.file);
     let shadow = &mut doc.shadow;
     let mut i = after_spaces(&shadow.text, p + 2);
@@ -261,14 +301,15 @@ fn step_brackets(doc: &mut Doc, p: usize, pipes: &[usize]) -> Result<(), String>
             }
         }
         for j in 1..bare.len() - 1 {
-            if bare[j] != b'.' {
+            if shadow.implied.contains(&(i + j)) {
+                doc.dots.insert(i + j);
                 continue;
             }
-            let before = bare[..j].iter().rev().find(|c| !c.is_ascii_whitespace());
-            let next = after_spaces(&bare, j + 1);
-            // `f(. |> g())`: the pipe's `or` ends the argument too.
-            let piped = pipes.binary_search(&(i + next)).is_ok();
-            if matches!(before, Some(b'(' | b'[' | b',' | b':')) && (piped || matches!(bare.get(next), Some(b')' | b']' | b','))) {
+            // Not `..`, `.5`, or the `.` of a method.
+            if bare[j] != b'.' || bare[j - 1] == b'.' || bare[j + 1] == b'.' || bare[j + 1].is_ascii_digit() {
+                continue;
+            }
+            if expects_value(&bare[..j]) && !bare[j + 1].is_ascii_alphabetic() {
                 shadow.text[i + j] = b'z';
                 doc.dots.insert(i + j);
             }
@@ -303,6 +344,7 @@ fn prepare<'a>(source: &'a str, file: Option<&'a str>) -> Result<(Doc<'a>, Synta
         brackets: Default::default(),
         used: Default::default(),
         keep_lines: false,
+        pipes: pipes.clone(),
     };
     let mut tree = parse(doc.shadow.str());
     // Where each pipe stands, as far as is known. A step not yet rewritten can
@@ -342,7 +384,7 @@ fn prepare<'a>(source: &'a str, file: Option<&'a str>) -> Result<(Doc<'a>, Synta
         for (&p, &place) in pipes.iter().zip(&seen) {
             let step = place == Place::Code || (place == Place::Text && hashes.contains_key(&p));
             if step && !commented.contains(&p) && stepped.insert(p) {
-                step_brackets(&mut doc, p, &pipes)?;
+                step_brackets(&mut doc, p)?;
                 more = true;
             }
         }
@@ -414,7 +456,8 @@ impl Doc<'_> {
                 return self.fail(at, "`.` is only for the step after `|>`");
             };
             hole.filled.set(true);
-            return Ok(hole.value.to_string());
+            // `10 * .` with `a + b` for the value.
+            return Ok(if atomic(hole.value) { hole.value.to_string() } else { format!("({})", hole.value) });
         }
         // Nothing to change below: cut it out of the source.
         if !self.has_pipe(node, at) && (hole.is_none() || !self.has_dot(node, at)) {
@@ -585,7 +628,9 @@ impl Doc<'_> {
                 k += 1;
             }
             if !is_value || k + 1 >= children.len() || children[k].0.kind() != K::Hash {
-                return self.fail(p, NO_TEXT_VALUE);
+                // `a |> f() |> #g()`: the first step is only writing.
+                let unused = self.pipes.iter().any(|&q| q < p && !self.live.contains(&q) && !self.original(q, p).contains('\n'));
+                return self.fail(p, if unused { "every step in text needs a `#`, as in `|> #upper()`" } else { NO_TEXT_VALUE });
             }
             let (value, kind) = out[back - 1].clone();
             let (value, start) = if kind == K::Raw {
@@ -657,6 +702,15 @@ impl Doc<'_> {
 /// The nearest child of a kind before index `j`.
 fn children_at<'n>(children: &[(&'n SyntaxNode, usize)], j: usize, kind: K) -> (&'n SyntaxNode, usize) {
     *children[..j].iter().rev().find(|c| c.0.kind() == kind).expect("a child of this kind")
+}
+
+/// Whether an expression keeps its meaning beside an operator.
+fn atomic(value: &str) -> bool {
+    let code = parse_code(value);
+    let mut found = code.children().filter(|c| !trivia(c.kind()));
+    let first = found.next().map(|c| c.kind());
+    found.next().is_none()
+        && !matches!(first, Some(K::Binary | K::Unary | K::Closure | K::Conditional | K::Contextual | K::ForLoop | K::WhileLoop))
 }
 
 fn newlines(text: &str) -> usize {

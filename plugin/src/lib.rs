@@ -64,6 +64,8 @@ pub struct Options {
 #[derive(Deserialize)]
 pub struct Link {
     pub target: String,
+    #[serde(default)]
+    pub lazy: bool,
     /// For an import: `(name in that file, name here)`.
     pub names: Option<Vec<(String, String)>>,
 }

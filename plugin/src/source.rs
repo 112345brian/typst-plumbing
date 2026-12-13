@@ -5,13 +5,14 @@
 use std::collections::{HashMap, HashSet};
 
 use serde::Serialize;
-use typst_syntax::ast;
+use typst_syntax::ast::{self, AstNode};
 use typst_syntax::{parse, SyntaxKind as K, SyntaxNode};
 
 use crate::pipes::quoted;
 use crate::tree::{kids, leaves, parts};
 use crate::Options;
 
+const MODULES: [&str; 7] = ["calc", "math", "sym", "emoji", "std", "pdf", "html"];
 const LOADERS: [&str; 11] = ["image", "read", "csv", "json", "yaml", "toml", "xml", "cbor", "bibliography", "plugin", "path"];
 /// Named arguments that can name a file.
 const FILE_ARGUMENTS: [(&str, &str); 4] = [("bibliography", "style"), ("cite", "style"), ("raw", "theme"), ("raw", "syntaxes")];
@@ -28,6 +29,8 @@ pub struct Found {
     pub items: Option<serde_json::Value>,
     /// Inside `#{ }` or other code, where an import cannot be replaced.
     pub nested: bool,
+    /// An include in a function, `if` or loop: it may never run.
+    pub lazy: bool,
 }
 
 #[derive(Serialize)]
@@ -44,6 +47,8 @@ pub struct Bindings {
     pub names: Vec<String>,
     /// Files whose names are all imported at the top level.
     pub stars: Vec<String>,
+    /// Some names come in that cannot be told from the source.
+    pub unknown: bool,
 }
 
 struct Walk<'a> {
@@ -59,6 +64,10 @@ struct Walk<'a> {
     aliased: bool,
     /// Modules imported under a name: the name, and the file or package.
     modules: HashMap<String, String>,
+    /// Loaders under another name, as in `#let img = image.with(..)`.
+    loaders: HashMap<String, String>,
+    /// How many functions, `if`s and loops this is inside.
+    deferred: usize,
     /// How many `{ }` this is inside.
     code: usize,
 }
@@ -66,7 +75,7 @@ struct Walk<'a> {
 impl<'a> Walk<'a> {
     fn new(options: &'a Options) -> Self {
         let bound = options.bound.iter().cloned().collect();
-        Walk { options, scopes: vec![bound], edits: Vec::new(), links: Vec::new(), stars: Vec::new(), unknown: false, aliased: false, modules: HashMap::new(), code: 0 }
+        Walk { options, scopes: vec![bound], edits: Vec::new(), links: Vec::new(), stars: Vec::new(), unknown: false, aliased: false, modules: HashMap::new(), loaders: HashMap::new(), deferred: 0, code: 0 }
     }
 
     fn own(&self, name: &str) -> bool {
@@ -88,6 +97,13 @@ impl<'a> Walk<'a> {
     }
 
     fn walk(&mut self, node: &SyntaxNode, at: usize) {
+        let later = matches!(node.kind(), K::Closure | K::Conditional | K::ForLoop | K::WhileLoop);
+        self.deferred += usize::from(later);
+        self.visit(node, at);
+        self.deferred -= usize::from(later);
+    }
+
+    fn visit(&mut self, node: &SyntaxNode, at: usize) {
         match node.kind() {
             K::Ident => {
                 if let Some((_, real)) = ALIASES.iter().find(|(alias, _)| node.leaf_text() == *alias) {
@@ -169,6 +185,7 @@ impl<'a> Walk<'a> {
     /// The name of Typst's own function that `callee` is.
     fn builtin(&self, callee: &SyntaxNode) -> Option<String> {
         match callee.cast::<ast::Expr>()? {
+            ast::Expr::Ident(name) if self.loaders.contains_key(name.as_str()) => self.loaders.get(name.as_str()).cloned(),
             ast::Expr::Ident(name) if !self.own(name.as_str()) => Some(name.as_str().to_string()),
             ast::Expr::FieldAccess(access) => match access.target() {
                 ast::Expr::Ident(std) if std.as_str() == "std" => Some(access.field().as_str().to_string()),
@@ -202,6 +219,22 @@ impl<'a> Walk<'a> {
             }
         } else if let Some(&(child, i)) = children.iter().find(|(c, _)| c.kind() == K::Closure) {
             self.walk(child, i);
+        }
+        let loader = match binding.init() {
+            Some(ast::Expr::FuncCall(call)) => match call.callee() {
+                ast::Expr::FieldAccess(access) if access.field().as_str() == "with" => match access.target() {
+                    ast::Expr::Ident(of) if LOADERS.contains(&of.as_str()) && !self.own(of.as_str()) => Some(of.as_str().to_string()),
+                    _ => None,
+                },
+                _ => None,
+            },
+            _ => None,
+        };
+        for name in &names {
+            match &loader {
+                Some(of) if of != name => self.loaders.insert(name.clone(), of.clone()),
+                _ => self.loaders.remove(name),
+            };
         }
         // `bold.with(..)` is a restyle of one's own, not Typst's loader.
         if !styled || ALIASES.iter().any(|(alias, _)| names[0] == *alias) {
@@ -277,7 +310,13 @@ impl<'a> Walk<'a> {
             start = kids(start.0, start.1)[0];
         }
         let (string, i) = start;
-        let Some(value) = string.cast::<ast::Str>().map(|s| s.get()) else { return };
+        let Some(value) = string.cast::<ast::Str>().map(|s| s.get()) else {
+            // Held in a variable or put together: seen to while running.
+            let folder = quoted(folder);
+            self.replace(at, 0, format!("_pipe_path({folder}, "));
+            self.replace(at + node.len(), 0, ")");
+            return;
+        };
         if value.starts_with('@') || value.is_empty() {
             return;
         }
@@ -288,6 +327,22 @@ impl<'a> Walk<'a> {
             self.replace(i + 1, 0, format!("{inside}/"));
         }
         self.replace(at + node.len(), 0, ")");
+    }
+
+    /// Where the module that `source` names comes from: `calc`, a file or
+    /// package imported under a name, or `..#sub` for a module inside one.
+    fn module(&self, source: &SyntaxNode) -> Option<String> {
+        match source.cast::<ast::Expr>()? {
+            ast::Expr::Ident(name) => match self.modules.get(name.as_str()) {
+                Some(from) => Some(from.clone()),
+                None => MODULES.contains(&name.as_str()).then(|| name.as_str().to_string()),
+            },
+            ast::Expr::FieldAccess(access) => {
+                let from = self.module(access.to_untyped().children().next()?)?;
+                (!from.ends_with(".typ")).then(|| format!("{from}#{}", access.field().as_str()))
+            }
+            _ => None,
+        }
     }
 
     /// `("a.typ")` is `"a.typ"`.
@@ -324,9 +379,11 @@ impl<'a> Walk<'a> {
         let (source, i) = Self::unparen(written, w);
         if let Some(path) = Self::local(source) {
             let index = self.links.len();
-            self.links.push(Found { kind: "include", path, alias: None, items: None, nested: false });
+            let lazy = self.deferred > 0;
+            self.links.push(Found { kind: "include", path, alias: None, items: None, nested: false, lazy });
             if let Some(Some(link)) = self.options.links.get(index) {
-                let code = format!("_pipe_include({})", quoted(&link.target));
+                let helper = if lazy { "_pipe_maybe" } else { "_pipe_include" };
+                let code = format!("{helper}({})", quoted(&link.target));
                 return self.replace(at, node.len(), code + &padding(node));
             }
         }
@@ -364,7 +421,7 @@ impl<'a> Walk<'a> {
         if let Some(path) = &path {
             let index = self.links.len();
             let nested = self.code > 0;
-            self.links.push(Found { kind: "import", path: path.clone(), alias: alias.clone(), items: items.clone(), nested });
+            self.links.push(Found { kind: "import", path: path.clone(), alias: alias.clone(), items: items.clone(), nested, lazy: false });
             if let Some(Some(link)) = self.options.links.get(index) {
                 let pairs = link.names.clone().unwrap_or_default();
                 let here: String = pairs.iter().map(|p| format!("{}, ", p.1)).collect();
@@ -383,11 +440,9 @@ impl<'a> Walk<'a> {
                 (ast::Expr::Ident(f), Some(ast::Arg::Pos(ast::Expr::Str(s)))) if f.as_str() == "_file" => Some(s.get().to_string()),
                 _ => None,
             });
-            // A file, a package, or one of Typst's own modules.
+            // A file, a package, or a module.
             let package = source.cast::<ast::Str>().map(|s| s.get().to_string()).filter(|s| s.starts_with('@'));
-            let module = (source.kind() == K::Ident).then(|| source.leaf_text().to_string());
-            // `#import "m.typ" as m` and then `#import m: *`.
-            let module = module.map(|m| self.modules.get(&m).cloned().unwrap_or(m));
+            let module = self.module(source);
             match path.clone().or(package).or(module).or(resolved) {
                 Some(from) => self.stars.push(from),
                 None => self.unknown = true,
@@ -396,8 +451,11 @@ impl<'a> Walk<'a> {
         for name in names.iter().chain(alias.iter()) {
             self.bind(name);
         }
-        if let (Some(alias), Some(from)) = (&alias, source.cast::<ast::Str>()) {
-            self.modules.insert(alias.clone(), from.get().to_string());
+        if let Some(alias) = &alias {
+            let from = source.cast::<ast::Str>().map(|s| s.get().to_string()).or_else(|| self.module(source));
+            if let Some(from) = from {
+                self.modules.insert(alias.clone(), from);
+            }
         }
         // `import "a/b.typ"` binds `b`.
         let module = source.cast::<ast::Str>().filter(|_| bare).and_then(|s| {
@@ -445,7 +503,7 @@ pub fn bindings(source: &str) -> Bindings {
     let walk = walked(source, &options);
     let mut names: Vec<String> = walk.scopes[0].iter().filter(|n| *n != "_").cloned().collect();
     names.sort();
-    Bindings { names, stars: walk.stars }
+    Bindings { names, stars: walk.stars, unknown: walk.unknown }
 }
 
 /// The source with its paths, links and aliases changed.
@@ -589,6 +647,7 @@ pub fn split(source: &str) -> Split {
     let mut whole = false;
     // Top-level names so far: a change to any other name is to a local one.
     let mut defined = std::collections::HashSet::new();
+    let mut modules = HashMap::new();
     let pieces = starts
         .iter()
         .enumerate()
@@ -597,6 +656,7 @@ pub fn split(source: &str) -> Split {
             at_line += source[counted..from].matches('\n').count();
             counted = from;
             let mut walk = Walk::new(&options);
+            walk.modules = modules.clone();
             let mut names = Vec::new();
             let mut assigned = Vec::new();
             let mut rules = false;
@@ -606,6 +666,7 @@ pub fn split(source: &str) -> Split {
                 rules |= matches!(child.kind(), K::SetRule | K::ShowRule);
                 whole |= matches!(child.kind(), K::FuncReturn | K::LoopBreak | K::LoopContinue);
             }
+            modules = std::mem::take(&mut walk.modules);
             names.extend(walk.scopes[0].iter().cloned());
             defined.extend(names.iter().cloned());
             names.extend(assigned.into_iter().filter(|name| defined.contains(name)));
