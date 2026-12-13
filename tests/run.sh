@@ -281,6 +281,7 @@ printf '#let deep = 4\n' > "$follow/parts/star3.typ"
 cat > "$follow/parts/star.typ" <<'STAR'
 #import "star2.typ" as two
 #import "star3.typ": *
+#import calc: *
 #let v = `v` |> upper()
 #let (p, q) = (1, 2)
 ```typ
@@ -295,7 +296,7 @@ let local = 3
 STAR
 works 'import everything from a file with pipes' <<'DOC'
 #import "parts/star.typ": *
-#assert.eq((v, p, q, two.helper, deep), ("V", 1, 2, 1, 4))
+#assert.eq((v, p, q, two.helper, deep, pow(2, 3)), ("V", 1, 2, 1, 4, 8))
 DOC
 cat > "$follow/parts/t.tmTheme" <<'THEME'
 <?xml version="1.0" encoding="UTF-8"?>
@@ -322,6 +323,189 @@ printf '#import "lib.typ": pipeset\n#pipeset("doc.typ")\n' > "$follow/main.typ"
 printf '#let v = `v` |> upper()\n' > "$follow/parts/named.typ"
 follow_error '#import "parts/named.typ" as m: v'         'remove `as m`'
 follow_error '`a`\n\n// c\n|> #emph[]'                   'nothing to pipe'
+
+# Differential cases: `x.typ` through `pipeset` must render as `x.expected.typ` does.
+printf '#import "lib.typ": pipeset\n#pipeset("doc.typ")\n' > "$follow/main.typ"
+cp tests/cases/*.lib.typ "$follow/"
+for expected in tests/cases/*.expected.typ; do
+  name=$(basename "$expected" .expected.typ)
+  cp "tests/cases/$name.typ" "$follow/doc.typ"
+  cp "$expected" "$follow/want.typ"
+  rm -f "$out/got.svg" "$out/want.svg"
+  typst compile --format svg "$follow/want.typ" "$out/want.svg" || fail=1
+  msg=$(typst compile --format svg "$follow/main.typ" "$out/got.svg" 2>&1) || { echo "case fails: $name"; echo "$msg" | grep -m1 '^error'; fail=1; continue; }
+  cmp -s "$out/got.svg" "$out/want.svg" || { echo "case differs: $name"; fail=1; }
+done
+
+works 'comments in step arguments and by the placeholder' <<'DOC'
+#let f(x, ..r) = (x, ..r.pos())
+#let v = 1 |> f(
+  2, // two
+)
+#let w = 1 |> f(2, /* here */ .)
+#assert.eq((v, w), ((1, 2), (2, 1)))
+DOC
+works 'values reach a returned function, .with and a closure' <<'DOC'
+#let mk(a, b) = c => (a, b, c)
+#let f(a, b) = a + b
+#assert.eq(1 |> mk(2)(3), (1, 2, 3))
+#let t = `x` |> #text.with(fill: red)
+#assert.eq(repr(t), repr(text(fill: red, "x")))
+#let u = `y` |> #f.with(`z` |> upper())
+#assert.eq(u, "Zy")
+#assert.eq(2 |> (x => x * 3), 6)
+DOC
+works 'keywords around a pipe' <<'DOC'
+#let g() = { return context text.size |> repr() }
+#let v = context if text.size |> repr() == "11pt" { "yes" }
+#{
+  let w = if false { 1 } else if 1 |> str() == "1" { 2 }
+  assert.eq(w, 2)
+}
+#set text(size: 9pt) if "a" |> upper() == "A"
+#context assert.eq(text.size, 9pt)
+#g() #v
+DOC
+works 'pipes in code inside math, spreads and raw after a hash' <<'DOC'
+#let g(..a) = a.pos()
+#assert.eq($ #(1 |> str()) $.body.func(), $ #"1" $.body.func())
+#assert.eq(g(..(2, 1) |> array.rev()), (1, 2))
+#let h = `a` |> #upper[]
+#assert.eq(h, "A")
+#`a` |> #upper[]
+#assert.eq(<sec:a> |> repr(), "<sec:a>")
+DOC
+works 'a placeholder inside another argument' <<'DOC'
+#let f(a) = a
+#assert.eq(1 |> f((., 2)), (1, 2))
+#assert.eq(1 |> f((k: .)), (k: 1))
+DOC
+follow_error '#{\n  let x = "a" |>\n\n  upper\n}'     'line 2'
+
+# Typst's own errors name the line, through the numbered `eval` calls.
+printf '#import "lib.typ": pipeset\n#pipeset("doc.typ")\n' > "$follow/main.typ"
+line_error() {
+  printf '%b\n' "$1" > "$follow/doc.typ"
+  msg=$(typst compile "$follow/main.typ" "$out/error.pdf" 2>&1) && { echo "no error for: $1"; fail=1; return; }
+  case $msg in *"line $2 of your document"*) ;; *) echo "not line $2 for: $1"; echo "$msg" | head -6; fail=1 ;; esac
+}
+line_error '`a` |> #upper[]\n\n#uper[a]'                                   3
+line_error '#let v = `a`\n  |> #upper[]\n  |> #lower[]\nfine\n#uper[a]'     5
+line_error '`a`\n|> #upper[]\n\ntext\n#vv'                                  5
+line_error '#set text(red)\n#show "a": [b]\n= Title\n`a` |> #upper[]\n\n#(1, 2).at(5)' 6
+line_error '#let f(x) = {\n  x.at(9)\n}\n`a` |> #upper[]\n#f((1,))'        1
+line_error '`a` |> #upper[]\nsome words\nand #uper[a] here'                 3
+line_error '`a` |> #upper[]\n\n#{\n  let x = 1 |> nope()\n}'               3
+line_error '`a` |> #upper[]\n#f[\n  b\n'                                    2
+
+# Running a file in pieces changes nothing about what it does.
+works 'names, changes and rules carry from one piece to the next' <<'DOC'
+#let n = 0
+#let seen = ()
+#{ n += 1 }
+#seen.push("a")
+
+#let twice(x) = x + x
+
+#assert.eq((n, seen, twice(`a` |> upper())), (1, ("a",), "AA"))
+#import calc: *
+#assert.eq(pow(2, 3), 8)
+#set heading(numbering: "1.")
+= First
+<one>
+See @one.
+#show heading: set text(red)
+#context assert.eq(counter(heading).get(), (1,))
+#let image = image.with(width: 1cm)
+#image("parts/square.svg")
+DOC
+{ echo '`a` |> #upper[]'; i=0; while [ $i -lt 300 ]; do i=$((i+1)); echo "#let v$i = $i"; echo "#set text(size: 10pt)"; done; echo '#assert.eq(v1 + v300, 301)'; } > "$out/deep.typ"
+works 'hundreds of definitions and rules' < "$out/deep.typ"
+works 'a variable local to a block stays there' <<'DOC'
+`a` |> #upper[]
+
+#{ let t = 0; for i in range(3) { t += i }; [#t] }
+
+#{ let list = (); list.push(1); [#list.len()] }
+
+#let n = 1
+#{ let n = 5; n += 1 }
+#assert.eq(n, 1)
+DOC
+
+# tools/slow.py names the slow line, in an included file too.
+if command -v python3 >/dev/null; then
+  printf '`a` |> #upper[]\n\n#include "slow-part.typ"\n' > "$follow/doc.typ"
+  printf '== Part\n\n`b` |> #upper[]\n\n#{ let t = 0; for i in range(200000) { t += i } }\n' > "$follow/slow-part.typ"
+  report=$(python3 -I tools/slow.py "$follow/main.typ" 2>&1)
+  case $report in *"slow-part.typ:5  #{ let t"*) ;; *) echo "slow.py did not find the slow line:"; echo "$report"; fail=1 ;; esac
+fi
+
+# Found by the second round of stress tests.
+works 'pipes and dots in awkward places' <<'DOC'
+#let f(x, ..r) = (x, ..r.pos())
+#let mk(a) = b => (a, b)
+#let d = (g: (a, b) => (a, b))
+#assert.eq(`a |> b` |> upper(), "A |> B")
+#assert.eq(1 |> f[2 |> f[3]], (1, (2, 3)))
+#assert.eq(1 |> mk(2)(.), (2, 1))
+#assert.eq(1 |> (d.g)(2, .), (2, 1))
+#assert.eq(1 |> f.with(2)(3, .), (2, 3, 1))
+#assert.eq(1 |> f(. |> str()), ("1",))
+#assert.eq(`x` |> f["$"] |> f("#") |> f["//"] |> f(sep: "`") |> repr() |> upper() |> type(), str)
+DOC
+printf '#let bold(x) = [MINE #x]\n' > "$follow/own-bold.typ"
+printf '#let v = `v` |> upper()\n' > "$follow/one.typ"
+printf '#import calc as inner\n#let q = `q` |> upper()\n' > "$follow/nested.typ"
+printf '== Part\n' > "$follow/part.typ"
+python3 -I -c 'print("\n".join("#let g%d(x) = x |> upper()" % i for i in range(400)))' > "$follow/many.typ"
+works 'imports of every shape' <<'DOC'
+`p` |> #upper[]
+#import "own-bold.typ": *
+#assert.eq(bold[x], [MINE #[x]])
+#[
+  #import "one.typ": v
+  #assert.eq(v, "V")
+]
+#import("one.typ"): v as w
+#import ("own-bold.typ"): bold as mine
+#include("part.typ")
+#include ("part.typ")
+#import "nested.typ": inner.pow as y
+#assert.eq((w, y(2, 3)), ("V", 8))
+#let n = "par"
+#include n + "t.typ"
+#import "many.typ": g0, g399
+#assert.eq(g0("a") + g399("b"), "AB")
+DOC
+works 'every name of a long helper file' <<'DOC'
+`p` |> #upper[]
+#import "many.typ": *
+#assert.eq(g399("b"), "B")
+DOC
+printf '\357\273\277= Title\n#context assert.eq(query(heading).len(), 1)\n' > "$follow/doc.typ"
+printf '#import "lib.typ": pipeset\n#pipeset("doc.typ", scope: (n: 1))\n' > "$follow/bom.typ"
+typst compile "$follow/bom.typ" "$out/bom.pdf" || { echo "a byte order mark with scope: fails"; fail=1; }
+# Layers of files that each import both files below.
+i=0
+while [ $i -lt 18 ]; do
+  for side in a b; do
+    if [ $i -eq 17 ]; then echo '#let x = `x` |> upper()' > "$follow/l$i$side.typ"
+    else printf '#import "l%da.typ": x\n#import "l%db.typ": x\n' $((i + 1)) $((i + 1)) > "$follow/l$i$side.typ"; fi
+  done
+  i=$((i + 1))
+done
+start=$(date +%s)
+works 'layers of shared imports' <<'DOC'
+#import "l0a.typ": x
+#assert.eq(x, "X")
+DOC
+[ $(($(date +%s) - start)) -le 4 ] || { echo "layered imports took more than 4 seconds"; fail=1; }
+
+# An expression too deep for the plugin is refused by name, not crashed on.
+python3 -I -c 'print("`a` |> #upper[]\n\n#let v = " + " + ".join(["1"] * 3000))' > "$follow/doc.typ"
+msg=$(typst compile "$follow/main.typ" "$out/error.pdf" 2>&1)
+case $msg in *"doc.typ, line 3: this expression is too long"*) ;; *) echo "no error for a very long expression"; echo "$msg" | head -3; fail=1 ;; esac
 
 # expect_error "<document>" "<part of the message>"
 expect_error() {

@@ -6,6 +6,8 @@ if grep -q 'YOUR NAME' typst.toml LICENSE; then
   echo "put your name in typst.toml and LICENSE first" >&2
   exit 1
 fi
+# The plugin in src/ must be the one that plugin/ builds.
+sh plugin/build.sh
 sh tests/run.sh
 version=$(sed -n 's/^version = "\(.*\)"/\1/p' typst.toml)
 target="dist/preview/plumbing/$version"

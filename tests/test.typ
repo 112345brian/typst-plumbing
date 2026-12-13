@@ -136,7 +136,7 @@
   let shown = listing("/d/doc.typ", p => files.at(p), ())
   assert.eq(shown, (
     ("d/doc.typ", "#include \"a/b.typ\"\n#{ include \"plain.typ\" }\n#upper(\"x\");"),
-    ("d/a/b.typ", "#let bold = strong\n#let italics = emph\n#bold[#{ upper(\"y\") }]"),
+    ("d/a/b.typ", "#strong[#{ upper(\"y\") }]"),
   ))
   // `bold` in math is math's own, so it brings no alias with it
   let math = listing("/d/m.typ", p => "$bold(x)$ `a` |> #f[]", ())

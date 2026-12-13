@@ -2,3 +2,4 @@ dist/
 *.pdf
 tests/.error.typ
 .DS_Store
+plugin/target/
