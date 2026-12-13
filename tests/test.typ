@@ -108,6 +108,24 @@
 
 #assert.eq(at("#let p = path(\"a.png\")"), "#let p = path(_file(\"/d/a.png\"))")
 
+// the whole first argument of a loader is the path, wherever it comes
+#assert.eq(at("#image(\"img/\" + n + \".png\")"), "#image(_file(\"/d/img/\" + n + \".png\"))")
+#assert.eq(at("#read(encoding: none, \"a.txt\")"), "#read(encoding: none, _file(\"/d/a.txt\"))")
+#assert.eq(at("#context image(\"a.png\")"), "#context image(_file(\"/d/a.png\"))")
+// files named by other arguments
+#assert.eq(at("#bibliography(\"r.bib\", style: \"my.csl\")"), "#bibliography(_file(\"/d/r.bib\"), style: _file(\"/d/my.csl\"))")
+#assert.eq(at("#set cite(style: \"my.csl\")"), "#set cite(style: _file(\"/d/my.csl\"))")
+#assert.eq(at("#raw(x, syntaxes: \"a.sublime-syntax\")"), "#raw(x, syntaxes: _file(\"/d/a.sublime-syntax\"))")
+// left alone: a built-in style, and methods that share a loader's name
+#for same in (
+  "#set cite(style: \"apa\")", "#context x.read(\"a\")", "#if y [] else [].json(\"b\")",
+) { assert.eq(at(same), same) }
+// without a folder, nothing about a path changes
+#for same in (
+  "#image(\"img/\" + n)", "#set cite(style: \"my.csl\")", "$ #image(\"a.png\") bold(x) $ `#image`",
+) { check(same, same) }
+#check("#{ if x == [a] |> f() { 1 } }", "#{ if f(x == [a]) { 1 } }")
+
 // what `debug` shows: each file that pipes, as ordinary code
 #{
   let files = (
@@ -120,6 +138,9 @@
     ("d/doc.typ", "#include \"a/b.typ\"\n#{ include \"plain.typ\" }\n#upper(\"x\");"),
     ("d/a/b.typ", "#let bold = strong\n#let italics = emph\n#bold[#{ upper(\"y\") }]"),
   ))
+  // `bold` in math is math's own, so it brings no alias with it
+  let math = listing("/d/m.typ", p => "$bold(x)$ `a` |> #f[]", ())
+  assert.eq(math, (("d/m.typ", "$bold(x)$ #f(\"a\");"),))
 }
 
 // long files: Typst stops a `while` loop after 10,000 turns

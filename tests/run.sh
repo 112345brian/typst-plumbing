@@ -170,6 +170,159 @@ printf '#{ `b` |> nope() }\n' > "$follow/parts/typo-pipe.typ"
 printf '#import "lib.typ": pipeset\n#pipeset("doc.typ", debug: true)\n' > "$follow/main.typ"
 typst compile "$follow/main.typ" "$out/debug.pdf" || { echo "debug ran the document"; fail=1; }
 
+# Review findings, each a whole document that must compile and agree with itself.
+# works "<name>" <<'DOC' ... DOC
+printf '#import "lib.typ": pipeset\n#pipeset("doc.typ")\n' > "$follow/main.typ"
+works() {
+  cat > "$follow/doc.typ"
+  msg=$(typst compile "$follow/main.typ" "$out/review.pdf" 2>&1) || { echo "fails: $1"; echo "$msg" | grep -m1 '^error'; fail=1; }
+}
+works 'math bold in a file with pipes' <<'DOC'
+`q` |> #upper[]
+#assert.eq(repr($bold(x)$.body), repr($std.math.bold(x)$.body))
+#assert.eq(repr($bold(upright(y))$.body), repr($std.math.bold(upright(y))$.body))
+#assert.eq($"bold(x)"$.body.text, "bold(x)")
+#assert.eq(bold[a].func(), strong)
+DOC
+works 'math bold where you defined your own' <<'DOC'
+`q` |> #upper[]
+#let bold(x) = [mine]
+#assert.eq($bold(x)$.body, [mine])
+DOC
+works 'step arguments in [..] are code' <<'DOC'
+#let f(a, b) = a + b
+#let g(a, sep: "") = a + sep
+#let u = `x` |> #f[`b` |> upper()]
+#let v = `x` |> #f[("b" |> upper())]
+#let w = `x` |> #g[sep: "]"]
+#assert.eq((u, v, w), ("xB", "xB", "x]"))
+`cap` |> #figure[image("parts/square.svg", width: 1cm), caption: .]
+DOC
+works 'a path joined from pieces' <<'DOC'
+#let n = "square"
+#image("parts/" + n + ".svg", width: 1cm)
+`parts/` |> #upper[]
+#assert(read("parts/" + n + ".svg").contains("svg"))
+DOC
+works 'a restyled loader still finds files' <<'DOC'
+#let image = image.with(width: 1cm)
+#image("parts/square.svg")
+`q` |> #upper[]
+DOC
+works 'comments inside a chain' <<'DOC'
+#let v = `a`
+  // why
+  |> #upper[] // after
+  /* block */ |> #lower[]
+#assert.eq(v, "a")
+`a`
+// note
+|> #upper[]
+`a` // note
+  |> // another
+  #upper[]
+#{
+  let x = "a"
+  let z = x // why
+    // note
+    |> // then
+    upper()
+  assert.eq(z, "A")
+}
+DOC
+works 'a method chain over lines, then a pipe' <<'DOC'
+#{
+  let y = (1, 2, 3)
+    .map(x => x * 2)
+    |> array.sum()
+  assert.eq(y, 12)
+  let n = (1, 2)
+
+    .len()
+    |> str()
+  assert.eq(n, "2")
+  let v = if false [a]
+    else [b]
+    |> repr()
+  assert.eq(v, "[b]")
+}
+DOC
+works 'in is an operator, not a prefix' <<'DOC'
+#{
+  let t = 1 in (1, 2) |> repr()
+  assert.eq(t, "true")
+  for a in (1, 2) |> array.rev() { assert(a > 0) }
+}
+DOC
+works 'an if or for expression as the value' <<'DOC'
+#{
+  let v = if true { 1 } else { 2 } |> str()
+  assert.eq(v, "1")
+  let w = for a in (1, 2) { (a,) } |> array.sum()
+  assert.eq(w, 3)
+}
+DOC
+printf '#bold[inner] #italics[too]\n' > "$follow/parts/alias.typ"
+works 'aliases in an included file with no pipes' <<'DOC'
+#include "parts/alias.typ"
+`q` |> #upper[]
+DOC
+works 'a dollar sign in a string does not hide an alias' <<'DOC'
+#let price = "$"
+#bold[x]
+$x$
+DOC
+works 'aliases in a show rule, no pipes' <<'DOC'
+#show bold: set text(red)
+*a*
+DOC
+printf '#let helper = 1\n' > "$follow/parts/star2.typ"
+printf '#let deep = 4\n' > "$follow/parts/star3.typ"
+cat > "$follow/parts/star.typ" <<'STAR'
+#import "star2.typ" as two
+#import "star3.typ": *
+#let v = `v` |> upper()
+#let (p, q) = (1, 2)
+```typ
+#let ghost = 1
+```
+#box[
+#let inner = 2
+]
+#{
+let local = 3
+}
+STAR
+works 'import everything from a file with pipes' <<'DOC'
+#import "parts/star.typ": *
+#assert.eq((v, p, q, two.helper, deep), ("V", 1, 2, 1, 4))
+DOC
+cat > "$follow/parts/t.tmTheme" <<'THEME'
+<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict><key>settings</key><array><dict><key>settings</key><dict><key>foreground</key><string>#ff0000</string></dict></dict></array></dict></plist>
+THEME
+works 'a theme file named in a set rule' <<'DOC'
+#set raw(theme: "parts/t.tmTheme")
+`q` |> #upper[]
+DOC
+works 'an image inside math' <<'DOC'
+`q` |> #upper[]
+$ #image("parts/square.svg", width: 1cm) $
+DOC
+works 'nested block comments' <<'DOC'
+/* a /* b */ |> #f[] */
+`q` |> #upper[]
+DOC
+printf '#import "lib.typ": pipeset\n#pipeset("doc.typ", scope: (title: "T"))\n' > "$follow/main.typ"
+works 'math bold in a file run only for its variables' <<'DOC'
+#title
+#assert.eq(repr($bold(x)$.body), repr($std.math.bold(x)$.body))
+DOC
+printf '#import "lib.typ": pipeset\n#pipeset("doc.typ")\n' > "$follow/main.typ"
+printf '#let v = `v` |> upper()\n' > "$follow/parts/named.typ"
+follow_error '#import "parts/named.typ" as m: v'         'remove `as m`'
+follow_error '`a`\n\n// c\n|> #emph[]'                   'nothing to pipe'
+
 # expect_error "<document>" "<part of the message>"
 expect_error() {
   printf '#import "/lib.typ": rewrite\n#eval(rewrite("%s"), mode: "markup")\n' "$1" > tests/.error.typ
