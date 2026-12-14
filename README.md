@@ -1,6 +1,7 @@
 # plumbing
 
-R-style pipes for Typst: `x |> #f[a]` calls `f(x, a)`.
+R-style pipes for Typst: `x |> #f[a]` calls `f(x, a)`. Any function works,
+built-in or your own, with nothing to define or wrap.
 
 Write your document as usual in `doc.typ`:
 
@@ -8,7 +9,8 @@ Write your document as usual in `doc.typ`:
 `hello` |> #text[fill: red] |> #emph[] |> #box[inset: 4pt, stroke: 1pt]
 ```
 
-Compile it through a `main.typ` that hands it to the package:
+Compile it through a `main.typ` that hands it to the package, and always compile
+or preview `main.typ`, never `doc.typ`:
 
 ```typ no-run
 #import "@preview/plumbing:0.1.0": pipeset
@@ -25,6 +27,23 @@ not found" pointing inside the package. It needs Typst 0.15.0 or later.
 
 The examples below leave that line out.
 
+`doc.typ` on its own is still valid Typst, so compiling it directly gives no
+error, only the wrong document: the first example prints
+`hello |> fill: red |> |> inset: 4pt, stroke: 1pt`. Your editor's preview of
+`doc.typ` shows the same, and may mark steps such as `#card[8pt]` as mistakes.
+
+## Installing
+
+plumbing is not yet on Typst Universe, so `@preview/plumbing:0.1.0` will fail
+to download. Until it is, use one of these:
+
+- Put a copy of this repository in your project, say in `plumbing/`, and import
+  it by file: `#import "plumbing/lib.typ": pipeset`. This needs no `find` line.
+- Copy `typst.toml`, `lib.typ`, `src/` and `LICENSE` to
+  `{data-dir}/typst/packages/local/plumbing/0.1.0/` (on Linux,
+  `~/.local/share/typst/packages/...`) and import `@local/plumbing:0.1.0`, with
+  the `find` line as above.
+
 ## Leaving files alone
 
 Everything your document includes or imports is scanned. To leave some files to
@@ -35,7 +54,9 @@ plain Typst, name them:
 ```
 
 An excluded file is not scanned and nothing it includes is followed, so any `|>`
-in it is not applied. Names are counted like the ones `pipeset` prints.
+in it is not applied. Names count from the project folder, as a plain name
+given to `pipeset` does. A name that matches no file is an error, so a typo is
+not ignored.
 
 ## Several files
 
@@ -57,8 +78,6 @@ Each file runs on its own, like `#include`, so a `#let` or `#set` in one does no
 reach the next. `path("...")` counts from the file it is written in. A plain name
 in the list counts from the project folder.
 
-Any function works, built-in or your own, with nothing to define or wrap.
-
 ## Finding errors
 
 A file with no pipes, including no piped files, is handed to Typst as it is, so
@@ -71,13 +90,17 @@ note on that line is yours:
 
 ```text
 error: unknown variable: uper
-  ┌─ @preview/plumbing:0.1.0/src/lines.typ:60:18
-60 │   (s, c) => eval(s, ...), // <-- the error is on line 57 of your document
+  ┌─ @preview/plumbing:0.1.0/src/lines.typ:9:17
+  │
+9 │   (s, c) => eval(s, mode: "markup", scope: c), // <-- the error is on line 6 of your document
 ```
 
-- The line is where the statement or paragraph starts. There is no column.
-- The file is in the list under the error: ``while calling `in-ch-two-typ` `` is
-  `ch/two.typ`. The first such entry is the file the line is in.
+- Ignore the file and line Typst prints after `┌─`; they are inside the package.
+  Read the note at the end of the quoted line.
+- A statement or list item that runs over several lines is reported at its first
+  line, not the line of the mistake. There is no column.
+- Which file it is comes in the long list under the error: the first entry like
+  ``while calling `in-ch-two-typ` `` names it, here `ch/two.typ`.
 
 `#pipeset("doc.typ", debug: true)` runs nothing and prints each file that pipes,
 with the pipes turned into ordinary calls.
@@ -87,7 +110,8 @@ with the pipes turned into ordinary calls.
 [`tools/slow.py`](https://github.com/112345brian/typst-plumbing/blob/c55444eae393a6e03606ed00fae2ff7c3d48af22/tools/slow.py)
 lists the files and lines that take longest to run, to show what is worth
 rewriting. It is not part of the package; download that one file and run it on
-your main file (it needs Python 3):
+your main file (it needs Python 3 and `typst` on your `PATH`). Options after the
+file go to `typst compile`, such as `--root` or `--package-path`:
 
 ```sh
 python3 slow.py main.typ
@@ -95,12 +119,19 @@ python3 slow.py main.typ
 
 ```text
 Slowest places (a statement, or a paragraph):
-     0.108 s  doc.typ:13  #slow(90000)
-     0.027 s  sub/chapter.typ:7  #{ let t = 0; for i in range(200000) { ...
+     0.033 s  sub/chapter.typ:7  #{ let t = 0; for i in range(200000) { t += i } }
+     0.002 s  doc.typ:3  #include "sub/chapter.typ"
+     0.000 s  doc.typ:1  `a` |> #upper[]
 ```
 
 It reads Typst's own `--timings` report. It times the running of your code, not
 page layout, and files with no pipes count toward the line that includes them.
+
+Time spent inside a function defined in a file with pipes is not given to the
+line that calls it: it shows up as `(a file included at doc.typ:N)`, where `N` is
+the calling line. If `slow.py` names an included file that is not there, look
+for a function call on that line. If the document does not compile, `slow.py`
+prints Typst's error and then a misleading summary; fix the error first.
 
 ## Rules
 
@@ -109,7 +140,8 @@ page layout, and files with no pipes count toward the line that includes them.
   `fill: .`, or inside an expression, as in `. + 1` and `.len()`.
 - Arguments go in `[...]` or `(...)`, written as code: `#f[3pt, fill: red]`.
   To pass content, give it its own brackets: `#f[[some text]]`. Brackets right after
-  others add to them: `#f(a)[b]` is `#f(a, b)`.
+  others add to them, still as code: in a step, `#f(a)[b]` is `f(x, a, b)` with `b`
+  a variable, not the content `[b]` it would be in plain Typst.
 - On the left: `` `text` `` for a string, or any `#call`, such as `#text[hello]`.
   Plain words are an error, so you never pipe more or less than you meant.
 - Variables work anywhere: `#name |> #upper[]`, `` `a` |> #text[fill: c] ``.
@@ -122,8 +154,10 @@ page layout, and files with no pipes count toward the line that includes them.
 - `|>` not followed by `#` is printed as written, as are pipes in raw text, math and
   comments. So in text every step of a chain needs its `#`. After a statement, a line
   starting `|>` carries it on only if a `#` or a call follows, as in `|> upper()`.
-- `bold` and `italics` are other names for `strong` and `emph`, unless you define them
-  yourself. In math, `bold` and `italic` are still math's own.
+- `bold` and `italics` are other names for `strong` and `emph` in every file
+  plumbing reads, pipes or not, unless you define them yourself. In math, `bold`
+  and `italic` are still math's own. Using either name makes plumbing run that
+  file itself, with the error lines described in "Finding errors".
 
 ## Limits
 
@@ -144,12 +178,12 @@ page layout, and files with no pipes count toward the line that includes them.
 - A very long single expression, some hundreds of `+`, methods or `else if`s, is
   refused with its line. Split it with `#let`.
 - A function kept in a dictionary cannot be a step: `x |> d.f()`.
-- From a file that uses pipes, name what you import (`: a, b` or `: *`).
-  `#import "it.typ"` or `as` stops with an error, and so does an import inside `#{ }`.
-  `: *` gives the names the file defines outside any block.
+- When the file you import has pipes or `bold`/`italics`, or reaches one that does, name
+  what you import (`: a, b` or `: *`). `#import "it.typ"` or `as` stops with an
+  error, and so does such an import inside `#{ }`. `: *` gives the names the file
+  defines outside any block. Imports of files plumbing leaves alone work as usual.
 - Includes and imports whose path is held in a variable or put together while
   running are not followed, so pipes in those files are not applied.
-- Your editor may mark `#f[...]` steps as mistakes in `doc.typ`; preview `main.typ`.
 
 ## How it works
 
