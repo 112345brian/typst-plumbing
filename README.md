@@ -11,14 +11,10 @@ Requires Typst 0.15.0 or later.
 
 ## Installing
 
-plumbing is not on Typst Universe yet, so `@preview/plumbing` will not download.
-Use one of these instead:
+Import `@preview/plumbing:0.1.0`, as below, and Typst downloads it for you.
 
-- **In your project:** copy this repository into a folder, say `plumbing/`, and
-  import it with `#import "plumbing/lib.typ": pipeset`.
-- **As a local package:** copy `typst.toml`, `lib.typ`, `src/` and `LICENSE` to
-  `{data-dir}/typst/packages/local/plumbing/0.1.0/` (on Linux, `{data-dir}` is
-  `~/.local/share`) and import `@local/plumbing:0.1.0`.
+To import it by file path instead, copy this repository into a folder in your
+project, say `plumbing/`, and use `#import "plumbing/lib.typ": pipeset`.
 
 ## Usage
 
@@ -26,7 +22,7 @@ Write your document as usual in `doc.typ`, with pipes. Then compile a `main.typ`
 that hands it to plumbing:
 
 ```typ no-run
-#import "@local/plumbing:0.1.0": pipeset
+#import "@preview/plumbing:0.1.0": pipeset
 #let pipeset = pipeset.with(find: p => path(p))
 #pipeset("doc.typ")
 ```
@@ -64,5 +60,6 @@ Arguments in a step are written as code, even in `[...]`. All the rules are in
 
 ## License
 
-[MIT](LICENSE). The plugin includes `typst-syntax`, under Apache-2.0, and other
-Rust crates under their own licenses.
+[MIT](LICENSE). The plugin, `src/plumbing.wasm`, also contains `typst-syntax`,
+under Apache-2.0, and other Rust crates under their own licenses, all given in
+[THIRD-PARTY-LICENSES](THIRD-PARTY-LICENSES).

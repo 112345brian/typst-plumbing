@@ -18,7 +18,7 @@ unchanged. Such a file costs about the same as plain Typst.
 
 ```typ no-run
 // main.typ
-#import "@local/plumbing:0.1.0": pipeset
+#import "@preview/plumbing:0.1.0": pipeset
 #import "files.typ": files
 #let pipeset = pipeset.with(find: p => path(p))
 #pipeset(files)
