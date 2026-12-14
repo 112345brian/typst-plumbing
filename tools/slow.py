@@ -105,8 +105,15 @@ class Report:
             # The nearest loop in plumbing's runner holds one file's pieces.
             loop = next(
                 (g for g in reversed(groups) if g["name"] == "for loop" and g["file"].endswith("/files.typ")),
-                node,
+                None,
             )
+            if loop is None and parent is not None:
+                # No runner between the two, so this is the body of a function
+                # defined in an earlier piece, called by `parent`: its time is
+                # the caller's.
+                inside += self.walk(child, parent, groups + [child])
+                continue
+            loop = loop or node
             if "file_of" not in loop:
                 if parent is None:
                     loop["file_of"] = self.top_file()
@@ -138,7 +145,8 @@ def main():
         started = time.time()
         result = subprocess.run(["typst", "compile", "--timings", trace, *options, document, output])
         total = time.time() - started
-        if not os.path.exists(trace):
+        if result.returncode != 0 or not os.path.exists(trace):
+            print("slow.py: the document did not compile, so there is nothing to time.", file=sys.stderr)
             sys.exit(result.returncode or 1)
         with open(trace, encoding="utf-8") as file:
             events = json.load(file)

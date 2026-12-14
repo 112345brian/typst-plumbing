@@ -439,6 +439,21 @@ if command -v python3 >/dev/null; then
   printf '== Part\n\n`b` |> #upper[]\n\n#{ let t = 0; for i in range(200000) { t += i } }\n' > "$follow/slow-part.typ"
   report=$(python3 -I tools/slow.py "$follow/main.typ" 2>&1)
   case $report in *"slow-part.typ:5  #{ let t"*) ;; *) echo "slow.py did not find the slow line:"; echo "$report"; fail=1 ;; esac
+  # Time inside a function defined earlier in the file goes to the line that
+  # calls it, also after a rule, whose pieces run nested inside it.
+  for rule in '' '#set text(size: 10pt)'; do
+    printf '#let slow(n) = { let t = 0; for i in range(n) { t += i }; t }\n%s\n`a` |> #upper[]\n\n#slow(200000)\n' "$rule" > "$follow/doc.typ"
+    report=$(python3 -I tools/slow.py "$follow/main.typ" 2>&1)
+    slowest=$(printf '%s\n' "$report" | sed -n '/^Slowest places/{n;p;}')
+    case $slowest in *"doc.typ:5  #slow(200000)") ;; *) echo "slow.py did not give a function's time to its caller (rule: '$rule'):"; echo "$report"; fail=1 ;; esac
+  done
+  # A document that does not compile gives Typst's error and fails.
+  printf '`a` |> #upper[]\n\n#nope\n' > "$follow/doc.typ"
+  if report=$(python3 -I tools/slow.py "$follow/main.typ" 2>&1); then
+    echo "slow.py succeeded on a document that does not compile:"; echo "$report"; fail=1
+  fi
+  case $report in *"unknown variable: nope"*) ;; *) echo "slow.py did not show Typst's error:"; echo "$report"; fail=1 ;; esac
+  case $report in *"No line of the document"*) echo "slow.py printed a report for a failed compile:"; echo "$report"; fail=1 ;; esac
 fi
 
 # Found by the second round of stress tests.
