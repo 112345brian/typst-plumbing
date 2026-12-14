@@ -74,10 +74,5 @@ It reads Typst's own `--timings` report. It times the running of your code, not
 page layout. Time in files that have no pipes counts toward the line that
 includes them.
 
-Known problems:
-
-- Time spent inside a function defined in a file with pipes is not given to the
-  line that calls it. It shows up as `(a file included at doc.typ:N)`, where `N`
-  is the line that calls the function.
-- If the document does not compile, `slow.py` prints Typst's error and then a
-  summary that does not apply. Fix the error first.
+Time spent inside a function counts toward the line that calls it. If the
+document does not compile, `slow.py` prints Typst's error and stops.

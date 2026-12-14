@@ -3,3 +3,4 @@ dist/
 tests/.error.typ
 .DS_Store
 plugin/target/
+__pycache__/
