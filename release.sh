@@ -8,17 +8,27 @@ if grep -q 'YOUR NAME' typst.toml LICENSE; then
 fi
 # The plugin in src/ must be the one that plugin/ builds.
 sh plugin/build.sh
+# Every crate built into the plugin must be named in THIRD-PARTY-LICENSES.
+(cd plugin && cargo tree --locked --target wasm32-unknown-unknown \
+  -e normal,no-proc-macro --prefix none -f '{p}') |
+  awk '$1 != "plumbing" && !/proc-macro/ && NF { sub(/^v/, "", $2); print "  " $1 " " $2 "  (" }' |
+  sort -u | while IFS= read -r crate; do
+    grep -qF "$crate" THIRD-PARTY-LICENSES || {
+      echo "not in THIRD-PARTY-LICENSES:$crate" >&2
+      exit 1
+    }
+  done
 sh tests/run.sh
 version=$(sed -n 's/^version = "\(.*\)"/\1/p' typst.toml)
 target="dist/preview/plumbing/$version"
 rm -rf dist
 mkdir -p "$target"
-cp -R typst.toml lib.typ src LICENSE "$target/"
+cp -R typst.toml lib.typ src LICENSE THIRD-PARTY-LICENSES "$target/"
 # Typst Universe shows only the README, so its links to other files in this
 # repository must point at GitHub, at the commit being released.
 [ -z "$(git status --porcelain -- README.md docs)" ] || { echo "commit README.md and docs/ first" >&2; exit 1; }
 commit=$(git rev-parse HEAD)
-sed -E "s#\]\((docs/[^)]*|LICENSE)\)#](https://github.com/112345brian/typst-plumbing/blob/$commit/\1)#g" \
+sed -E "s#\]\((docs/[^)]*|LICENSE|THIRD-PARTY-LICENSES)\)#](https://github.com/112345brian/typst-plumbing/blob/$commit/\1)#g" \
   README.md > "$target/README.md"
 
 try=$(mktemp -d)
