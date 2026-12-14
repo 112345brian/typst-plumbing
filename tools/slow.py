@@ -35,6 +35,12 @@ def join(folder_of, path):
     return os.path.normpath(os.path.join(os.path.dirname(folder_of), path))
 
 
+def last_line(node, suffix):
+    """The highest line of a file ending in `suffix` that the report names."""
+    found = node["line"] if node["file"].endswith(suffix) else 0
+    return max([found] + [last_line(child, suffix) for child in node["children"]])
+
+
 def tree(events):
     top = {"file": "", "line": 0, "name": "", "time": 0, "children": []}
     stack = [top]
@@ -93,9 +99,14 @@ class Report:
         """
         inside = 0
         for child in node["children"]:
+            # A piece is started by `at-line`, the last function in
+            # `lines.typ`. Other calls into `lines.typ` under a piece run the
+            # body of a function that the document defined on an earlier line,
+            # and belong to the piece that called it.
             piece = (
                 child["file"].endswith("/lines.typ")
                 and node["file"] == child["file"]
+                and node["line"] == self.dispatch
                 and node["line"] > child["line"]
             )
             if not piece:
@@ -138,7 +149,9 @@ def main():
         started = time.time()
         result = subprocess.run(["typst", "compile", "--timings", trace, *options, document, output])
         total = time.time() - started
-        if not os.path.exists(trace):
+        # A document that does not compile stops part way, so its timings
+        # would not add up. Typst has printed the error.
+        if result.returncode != 0 or not os.path.exists(trace):
             sys.exit(result.returncode or 1)
         with open(trace, encoding="utf-8") as file:
             events = json.load(file)
@@ -146,7 +159,9 @@ def main():
         events = events["traceEvents"]
 
     report = Report(root, name)
-    report.walk(tree(events), None, [])
+    top = tree(events)
+    report.dispatch = last_line(top, "/lines.typ")
+    report.walk(top, None, [])
 
     print("\nThe whole compile took %.2f s." % total)
     if not report.pieces:

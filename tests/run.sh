@@ -439,6 +439,20 @@ if command -v python3 >/dev/null; then
   printf '== Part\n\n`b` |> #upper[]\n\n#{ let t = 0; for i in range(200000) { t += i } }\n' > "$follow/slow-part.typ"
   report=$(python3 -I tools/slow.py "$follow/main.typ" 2>&1)
   case $report in *"slow-part.typ:5  #{ let t"*) ;; *) echo "slow.py did not find the slow line:"; echo "$report"; fail=1 ;; esac
+
+  # The time inside a function goes to the line that calls it, not to the
+  # line that defines it or to a made-up included file.
+  printf '#let slow(n) = { let t = 0; for i in range(n) { t += i }; t }\n\n`a` |> #upper[]\n\n#slow(200000)\n' > "$follow/doc.typ"
+  report=$(python3 -I tools/slow.py "$follow/main.typ" 2>&1)
+  first=$(printf '%s\n' "$report" | grep -A1 '^Slowest places' | tail -n 1)
+  case $first in *"doc.typ:5  #slow(200000)"*) ;; *) echo "slow.py did not give a function's time to its call:"; echo "$report"; fail=1 ;; esac
+
+  # A document that does not compile gets Typst's error and no summary.
+  printf '`a` |> #upper[]\n\n#uper(1)\n' > "$follow/doc.typ"
+  if report=$(python3 -I tools/slow.py "$follow/main.typ" 2>&1); then
+    echo "slow.py succeeded on a document with an error"; fail=1
+  fi
+  case $report in *"Slowest"*|*"No line of the document"*) echo "slow.py summed up a failed compile:"; echo "$report"; fail=1 ;; esac
 fi
 
 # Found by the second round of stress tests.

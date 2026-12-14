@@ -13,7 +13,13 @@ version=$(sed -n 's/^version = "\(.*\)"/\1/p' typst.toml)
 target="dist/preview/plumbing/$version"
 rm -rf dist
 mkdir -p "$target"
-cp -R typst.toml lib.typ src README.md LICENSE "$target/"
+cp -R typst.toml lib.typ src LICENSE "$target/"
+# Typst Universe shows only the README, so its links to other files in this
+# repository must point at GitHub, at the commit being released.
+[ -z "$(git status --porcelain -- README.md docs)" ] || { echo "commit README.md and docs/ first" >&2; exit 1; }
+commit=$(git rev-parse HEAD)
+sed -E "s#\]\((docs/[^)]*|LICENSE)\)#](https://github.com/112345brian/typst-plumbing/blob/$commit/\1)#g" \
+  README.md > "$target/README.md"
 
 try=$(mktemp -d)
 printf '`hello` |> #text[fill: red] |> #emph[]\n' > "$try/doc.typ"
